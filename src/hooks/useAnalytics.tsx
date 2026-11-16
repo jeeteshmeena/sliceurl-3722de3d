@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { supabase } from "@/integrations/supabase/client";
 
 export interface Click {
@@ -210,6 +210,11 @@ export function useAnalytics(linkId: string, dateRangeStart?: Date | null) {
     });
   }, []);
 
+  const dateRangeStartRef = useRef(dateRangeStart);
+  useEffect(() => {
+    dateRangeStartRef.current = dateRangeStart;
+  }, [dateRangeStart]);
+
   const fetchClicks = useCallback(async () => {
     if (!linkId) return;
     
@@ -223,13 +228,13 @@ export function useAnalytics(linkId: string, dateRangeStart?: Date | null) {
       if (error) throw error;
 
       setClicks(data || []);
-      processAnalytics(data || [], dateRangeStart);
+      processAnalytics(data || [], dateRangeStartRef.current);
     } catch (error) {
       console.error("Error fetching analytics:", error);
     } finally {
       setLoading(false);
     }
-  }, [linkId, processAnalytics, dateRangeStart]);
+  }, [linkId, processAnalytics]);
 
   // Re-process when date range changes
   useEffect(() => {
@@ -262,7 +267,7 @@ export function useAnalytics(linkId: string, dateRangeStart?: Date | null) {
           const newClick = payload.new as Click;
           setClicks((prev) => {
             const updated = [newClick, ...prev];
-            processAnalytics(updated, dateRangeStart);
+            processAnalytics(updated, dateRangeStartRef.current);
             return updated;
           });
         }
@@ -272,7 +277,7 @@ export function useAnalytics(linkId: string, dateRangeStart?: Date | null) {
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [linkId, fetchClicks, processAnalytics, dateRangeStart]);
+  }, [linkId, fetchClicks]);
 
   return { 
     clicks, 

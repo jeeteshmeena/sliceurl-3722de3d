@@ -50,7 +50,7 @@ export function useSubscription() {
       active = false;
       supabase.removeChannel(channel);
     };
-  }, [user]);
+  }, [user?.id]);
 
   return { subscription, loading };
 }

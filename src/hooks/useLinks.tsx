@@ -114,7 +114,7 @@ export function useLinks() {
     } finally {
       setLoading(false);
     }
-  }, [user]);
+  }, [user?.id]);
 
   const fetchFolders = useCallback(async () => {
     if (!user) {
@@ -134,7 +134,7 @@ export function useLinks() {
     } catch (error) {
       console.error("Error fetching folders:", error);
     }
-  }, [user]);
+  }, [user?.id]);
 
   useEffect(() => {
     fetchLinks();
@@ -143,7 +143,7 @@ export function useLinks() {
 
   // Realtime subscription for click_count updates
   useEffect(() => {
-    if (!user) return;
+    if (!user?.id) return;
 
     const channel = supabase
       .channel('links-realtime')
@@ -170,7 +170,7 @@ export function useLinks() {
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [user]);
+  }, [user?.id]);
 
   const createLink = async (data: CreateLinkData): Promise<Link | null> => {
     // Track slice start time

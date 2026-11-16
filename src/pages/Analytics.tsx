@@ -27,7 +27,7 @@ const Analytics = () => {
   const { t } = useLanguage();
   const { id } = useParams<{ id: string }>();
   const [dateRange, setDateRange] = useState<DateRange>("30d");
-  const dateRangeStart = getDateFromRange(dateRange);
+  const dateRangeStart = useMemo(() => getDateFromRange(dateRange), [dateRange]);
   
   const { summary, clicks, filteredClicks, loading, trendStats } = useAnalytics(id || "", dateRangeStart);
   const { links } = useLinks();
