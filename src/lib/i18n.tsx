@@ -119,15 +119,18 @@ export function LanguageProvider({ children }: { children: React.ReactNode }) {
     const runDetection = async () => {
       // 1. Try Geo-IP detection first (highest confidence for non-English)
       try {
-        const response = await fetch(
-          `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/detect-geo`,
-          {
-            headers: {
-              "apikey": import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY,
-            },
-          }
-        );
-        const geoData = await response.json();
+        // Geo answer is cached for 7 days: short-link visitors never dismiss the
+        // language popup, so this used to be a Worker request on every visit.
+        let geoData: { language?: string } | null = null;
+        try {
+          const cached = JSON.parse(localStorage.getItem("sliceurl.geo") || "null");
+          if (cached && Date.now() - cached.at < 7 * 864e5) geoData = cached.data;
+        } catch { /* ignore */ }
+        if (!geoData) {
+          const response = await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/detect-geo`);
+          geoData = await response.json();
+          try { localStorage.setItem("sliceurl.geo", JSON.stringify({ at: Date.now(), data: geoData })); } catch { /* ignore */ }
+        }
         
         if (geoData.language && geoData.language !== "en" && geoData.language in translations) {
           setSuggestedLanguage(geoData.language as Language);

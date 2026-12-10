@@ -51,9 +51,12 @@ export function GlobalStats() {
 
   useEffect(() => {
     fetchStats();
-    
-    // Re-fetch stats every 30 seconds for near real-time updates
-    const interval = setInterval(fetchStats, 30000);
+
+    // Refresh every 2 minutes, only while the tab is visible (was every 30 s,
+    // also in background tabs: ~2,900 requests/day per open tab)
+    const interval = setInterval(() => {
+      if (!document.hidden) fetchStats();
+    }, 120000);
     return () => clearInterval(interval);
   }, []);
 

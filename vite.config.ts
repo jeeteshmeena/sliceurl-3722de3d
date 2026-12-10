@@ -45,10 +45,16 @@ export default defineConfig(({ mode }) => ({
         categories: ["utilities", "productivity"],
       },
       workbox: {
-        globPatterns: ["**/*.{js,css,html,ico,png,svg,woff2}"],
+        // app code only; images (36 avatars, logos) are cached on first use instead
+        globPatterns: ["**/*.{js,css,html,ico,svg,woff2}"],
         // never answer backend navigations (Google login, password reset links) with the cached SPA
         navigateFallbackDenylist: [/^\/(auth|rest|functions|storage)\/v1\//, /^\/AryaPremium/i],
         runtimeCaching: [
+          {
+            urlPattern: ({ request }) => request.destination === "image",
+            handler: "CacheFirst",
+            options: { cacheName: "images", expiration: { maxEntries: 80, maxAgeSeconds: 60 * 60 * 24 * 30 } },
+          },
           {
             urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
             handler: "CacheFirst",

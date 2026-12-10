@@ -19,9 +19,20 @@ routes = [
 directory = "./dist"
 binding = "ASSETS"
 not_found_handling = "single-page-application"
-# Worker runs first on every request: www -> apex redirect and security headers
-# apply to pages too, not just the API.
-run_worker_first = true
+# Only API paths run the Worker. Everything else (HTML, JS, CSS, images) is served
+# straight from static assets, which is free and does NOT count toward the Workers
+# request limit. (`true` here made every asset a Worker request.) Security headers
+# for pages come from public/_headers; www -> apex for pages is done in index.html.
+run_worker_first = [
+  "/auth/v1/*",
+  "/rest/v1/*",
+  "/functions/v1/*",
+  "/storage/v1/*",
+  "/telegram/*",
+  "/api/v1/*",
+  "/AryaPremium*",
+  "/aryaPremium*",
+]
 
 # `wrangler d1 create sliceurl-db` -> paste the database_id here
 [[d1_databases]]
@@ -38,6 +49,12 @@ bucket_name = "sliceurl-files"
 # Cloudflare Workers AI: auto-titles in bulk-shorten (replaces the Lovable AI gateway)
 [ai]
 binding = "AI"
+
+# API rate limit per user/IP (Workers Rate Limiting, free on all plans)
+[[ratelimits]]
+name = "API_LIMITER"
+namespace_id = "1001"
+simple = { limit = 600, period = 60 }
 
 # Expired SliceBox/LittleSlice file cleanup (replaces slicebox-cleanup + pg_cron)
 [triggers]
@@ -66,6 +83,11 @@ migrations_dir = "worker/migrations"
 [[env.local.r2_buckets]]
 binding = "FILES"
 bucket_name = "sliceurl-files"
+
+[[env.local.ratelimits]]
+name = "API_LIMITER"
+namespace_id = "1001"
+simple = { limit = 600, period = 60 }
 
 [env.local.vars]
 SITE_URL = "http://127.0.0.1:8787"

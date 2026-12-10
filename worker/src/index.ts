@@ -39,6 +39,19 @@ app.use("*", async (c, next) => {
 });
 app.use("*", authMiddleware);
 
+// Per-user / per-IP API rate limit (Cloudflare Rate Limiting binding). Stops a
+// runaway client (like the old Analytics render loop) from hammering D1.
+// Webhooks from Paytm/Dodo/Telegram are exempt.
+const RL_EXEMPT = ["/functions/v1/paytm-callback", "/functions/v1/dodo-webhook", "/telegram/"];
+app.use("*", async (c, next) => {
+  const p = c.req.path;
+  if (!c.env.API_LIMITER || !API_PREFIXES.some((x) => p.startsWith(x)) || RL_EXEMPT.some((x) => p.startsWith(x))) return next();
+  const key = c.get("user")?.id ?? c.req.header("cf-connecting-ip") ?? "anon";
+  const { success } = await c.env.API_LIMITER.limit({ key });
+  if (!success) return c.json({ error: "Too many requests, slow down", code: "RATE_LIMITED" }, 429, { "Retry-After": "60" });
+  return next();
+});
+
 app.route("/auth/v1", auth);
 app.route("/rest/v1", data);
 app.route("/storage/v1", storage);

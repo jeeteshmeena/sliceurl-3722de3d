@@ -17,31 +17,38 @@ type UserRow = {
   updated_at: string;
 };
 
-/** Reads `Authorization: Bearer <token>` and resolves the session user. */
+/** Reads `Authorization: Bearer <token>` and resolves the session user (one D1 query). */
 export const authMiddleware: MiddlewareHandler<AppEnv> = async (c, next) => {
   c.set("user", null);
   c.set("isAdmin", false);
   const header = c.req.header("authorization") || "";
   const token = header.toLowerCase().startsWith("bearer ") ? header.slice(7).trim() : "";
-  if (token && token.length > 30) {
-    const user = await userFromToken(c.env, token);
-    if (user) {
-      c.set("user", user);
-      c.set("isAdmin", await hasRole(c.env, user.id, "admin"));
+  // slc_… are developer API keys, checked by the API itself, not sessions
+  if (token && token.length > 30 && !token.startsWith("slc_")) {
+    const s = await sessionFromToken(c.env, token);
+    if (s) {
+      c.set("user", { id: s.id, email: s.email });
+      c.set("isAdmin", s.isAdmin);
     }
   }
   await next();
 };
 
-export async function userFromToken(env: Env, token: string): Promise<AuthUser | null> {
-  const hash = await sha256Hex(token);
+async function sessionFromToken(env: Env, token: string): Promise<(AuthUser & { isAdmin: boolean }) | null> {
   const row = await env.DB.prepare(
-    `SELECT u.id, u.email, s.expires_at FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?`,
+    `SELECT u.id, u.email, s.expires_at,
+            EXISTS (SELECT 1 FROM user_roles r WHERE r.user_id = u.id AND r.role = 'admin') AS is_admin
+       FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?`,
   )
-    .bind(hash)
-    .first<{ id: string; email: string; expires_at: string }>();
+    .bind(await sha256Hex(token))
+    .first<{ id: string; email: string; expires_at: string; is_admin: number }>();
   if (!row || new Date(row.expires_at) < new Date()) return null;
-  return { id: row.id, email: row.email };
+  return { id: row.id, email: row.email, isAdmin: !!row.is_admin };
+}
+
+export async function userFromToken(env: Env, token: string): Promise<AuthUser | null> {
+  const s = await sessionFromToken(env, token);
+  return s ? { id: s.id, email: s.email } : null;
 }
 
 export async function hasRole(env: Env, userId: string, role: string): Promise<boolean> {

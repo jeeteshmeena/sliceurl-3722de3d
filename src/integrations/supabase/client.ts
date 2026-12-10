@@ -102,6 +102,32 @@ const bootstrap: Promise<void> = (async () => {
   setSession({ access_token: token, refresh_token: token, expires_at, expires_in: expires_at - Math.floor(Date.now() / 1000), token_type: "bearer", user }, pendingHashEvent);
 })().catch(() => undefined);
 
+// ------------------------------------------------------------------ request guard
+// Identical reads within a short window share one request. A React effect that
+// re-runs on every render (like the old Analytics loop, ~160 req/s) then costs at
+// most one request per key every SELECT_TTL_MS instead of burning the Worker's
+// daily request limit. Any write clears the cache so fresh data is read next.
+const SELECT_TTL_MS = 1500;
+const selectCache = new Map<string, { at: number; p: Promise<{ status: number; body: Json }> }>();
+export function invalidateReads() { selectCache.clear(); }
+
+function runQuery(q: Json): Promise<{ status: number; body: Json }> {
+  if (q.action !== "select") {
+    invalidateReads();
+    return api("/rest/v1/query", { method: "POST", json: q }).finally(invalidateReads);
+  }
+  const key = (session?.access_token.slice(-8) ?? "anon") + JSON.stringify(q);
+  const now = Date.now();
+  let hit = selectCache.get(key);
+  if (!hit || now - hit.at >= SELECT_TTL_MS) {
+    hit = { at: now, p: api("/rest/v1/query", { method: "POST", json: q }) };
+    selectCache.set(key, hit);
+    if (selectCache.size > 200) selectCache.delete(selectCache.keys().next().value as string);
+  }
+  // every caller gets its own copy, so one component can't mutate another's rows
+  return hit.p.then((r) => ({ status: r.status, body: structuredClone(r.body) }));
+}
+
 // ------------------------------------------------------------------ query builder
 type Filter = { column: string; op: string; value: unknown; negate?: boolean };
 
@@ -155,7 +181,7 @@ class QueryBuilder implements PromiseLike<Result> {
   async execute(): Promise<Result> {
     await bootstrap;
     if (this.mode !== "many" && this.q.action === "select" && !this.q.limit) this.q.limit = 2;
-    const { status, body } = await api("/rest/v1/query", { method: "POST", json: this.q });
+    const { status, body } = await runQuery(this.q);
     if (status >= 400) return { data: null, error: toError(status, body?.error ?? body), status };
     let data = body.data;
     if (this.mode !== "many" && Array.isArray(data)) {
@@ -175,37 +201,37 @@ class QueryBuilder implements PromiseLike<Result> {
 }
 
 // ------------------------------------------------------------------ realtime (polling)
-// Supabase realtime is replaced by light polling: same callbacks, ~15 s delay.
+// Supabase realtime is replaced by polling. All open channels share ONE poller
+// that sends every subscription in a single /rest/v1/batch request every
+// POLL_MS, pauses while the tab is hidden and polls once when it comes back.
+// (Before: one request per subscription every 15 s, i.e. ~8 req/min per tab.)
+const POLL_MS = 30_000;
 const ORDER_COL: Record<string, string> = { clicks: "clicked_at", app_reviews: "created_at", slicebox_files: "created_at" };
-type Sub = { event: string; table: string; filter?: string; cb: (p: Json) => void };
+type Sub = { event: string; table: string; filter?: string; cb: (p: Json) => void; snapshot?: Map<string, string> };
 
-class Channel {
-  private subs: Sub[] = [];
-  private timer: ReturnType<typeof setInterval> | null = null;
-  private snapshots = new Map<number, Map<string, string>>();
-  constructor(public topic: string) {}
-  on(_type: string, cfg: { event: string; table: string; filter?: string }, cb: (p: Json) => void) {
-    this.subs.push({ event: cfg.event, table: cfg.table, filter: cfg.filter, cb });
-    return this;
-  }
-  subscribe(statusCb?: (s: string) => void) {
-    const tick = () => { if (typeof document === "undefined" || !document.hidden) this.poll(); };
-    tick();
-    this.timer = setInterval(tick, 15000);
-    statusCb?.("SUBSCRIBED");
-    return this;
-  }
-  unsubscribe() { if (this.timer) clearInterval(this.timer); this.timer = null; return Promise.resolve("ok"); }
-  private async poll() {
-    await Promise.all(this.subs.map(async (s, i) => {
-      let qb = new QueryBuilder(s.table).select("*").order(ORDER_COL[s.table] || "updated_at", { ascending: false }).limit(100);
-      const m = s.filter?.match(/^([a-z_]+)=eq\.(.+)$/);
-      if (m) qb = qb.eq(m[1], m[2]);
-      const { data, error } = await qb;
-      if (error || !Array.isArray(data)) return;
-      const prev = this.snapshots.get(i);
-      const next = new Map<string, string>(data.map((r: Json) => [String(r.id), JSON.stringify(r)]));
-      this.snapshots.set(i, next);
+const activeSubs = new Set<Sub>();
+let pollTimer: ReturnType<typeof setInterval> | null = null;
+let polling = false;
+
+function subQuery(s: Sub) {
+  const filters: Json[] = [];
+  const m = s.filter?.match(/^([a-z_]+)=eq\.(.+)$/);
+  if (m) filters.push({ column: m[1], op: "eq", value: m[2] });
+  return { table: s.table, action: "select", columns: "*", filters, order: [{ column: ORDER_COL[s.table] || "updated_at", ascending: false }], limit: 100, returning: true };
+}
+
+async function pollAll() {
+  if (polling || !activeSubs.size || (typeof document !== "undefined" && document.hidden)) return;
+  polling = true;
+  try {
+    const subs = [...activeSubs];
+    const { status, body } = await api("/rest/v1/batch", { method: "POST", json: { queries: subs.map(subQuery) } });
+    if (status >= 400 || !Array.isArray(body?.results)) return;
+    subs.forEach((s, i) => {
+      const data = body.results[i]?.data;
+      if (!Array.isArray(data) || !activeSubs.has(s)) return;
+      const prev = s.snapshot;
+      s.snapshot = new Map<string, string>(data.map((r: Json) => [String(r.id), JSON.stringify(r)]));
       if (!prev) return; // first poll = baseline
       for (const row of data) {
         const before = prev.get(String(row.id));
@@ -214,7 +240,42 @@ class Channel {
           s.cb({ eventType: event, new: row, old: before ? JSON.parse(before) : {}, table: s.table, schema: "public" });
         }
       }
-    }));
+    });
+  } finally {
+    polling = false;
+  }
+}
+
+function ensurePoller() {
+  if (activeSubs.size && !pollTimer) {
+    pollTimer = setInterval(pollAll, POLL_MS);
+    setTimeout(pollAll, 1000); // baseline, batched with any channel opened in the same second
+  } else if (!activeSubs.size && pollTimer) {
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+}
+if (typeof document !== "undefined") {
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) pollAll(); });
+}
+
+class Channel {
+  private subs: Sub[] = [];
+  constructor(public topic: string) {}
+  on(_type: string, cfg: { event: string; table: string; filter?: string }, cb: (p: Json) => void) {
+    this.subs.push({ event: cfg.event, table: cfg.table, filter: cfg.filter, cb });
+    return this;
+  }
+  subscribe(statusCb?: (s: string) => void) {
+    this.subs.forEach((s) => activeSubs.add(s));
+    ensurePoller();
+    statusCb?.("SUBSCRIBED");
+    return this;
+  }
+  unsubscribe() {
+    this.subs.forEach((s) => activeSubs.delete(s));
+    ensurePoller();
+    return Promise.resolve("ok");
   }
 }
 
@@ -330,6 +391,7 @@ const client = {
       return (async (): Promise<Result> => {
         await bootstrap;
         const { status, body } = await api(`/rest/v1/rpc/${fn}`, { method: "POST", json: args ?? {} });
+        invalidateReads();
         return status >= 400 ? { data: null, error: toError(status, body) } : { data: body, error: null };
       })().then(ok, fail);
     },
@@ -340,6 +402,7 @@ const client = {
     async invoke(name: string, opts: { body?: unknown; headers?: Record<string, string>; method?: string } = {}) {
       await bootstrap;
       const isJson = opts.body !== undefined && !(opts.body instanceof FormData) && !(opts.body instanceof Blob) && typeof opts.body !== "string";
+      invalidateReads(); // functions may write (create-order, submit-review, ...)
       const { status, body } = await api(`/functions/v1/${name}`, {
         method: opts.method || "POST",
         headers: opts.headers,

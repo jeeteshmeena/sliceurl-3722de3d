@@ -3,6 +3,7 @@ export interface Env {
   FILES: R2Bucket;
   ASSETS: Fetcher;
   AI?: Ai;
+  API_LIMITER?: RateLimit;
 
   SITE_URL: string;
   R2_BUCKET_NAME: string;

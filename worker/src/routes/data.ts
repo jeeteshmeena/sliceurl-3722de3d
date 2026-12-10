@@ -249,6 +249,26 @@ data.post("/query", async (c) => {
   }
 });
 
+// Several read queries in one request (used by the realtime poller, so a page
+// with 3 live subscriptions costs 1 Worker request per tick instead of 3).
+data.post("/batch", async (c) => {
+  const u = c.get("user");
+  const ctx: Ctx = { uid: u?.id ?? null, isAdmin: c.get("isAdmin") };
+  const { queries } = await c.req.json<{ queries?: QueryReq[] }>().catch(() => ({ queries: undefined }));
+  if (!Array.isArray(queries) || !queries.length || queries.length > 10) {
+    return c.json({ error: { message: "queries must be an array of 1-10 select queries" } }, 400);
+  }
+  const results = await Promise.all(queries.map(async (q) => {
+    if (q?.action !== "select") return { data: null, error: { message: "batch only allows select" } };
+    try {
+      return await run(c, ctx, q);
+    } catch (e) {
+      return { data: null, error: errorBody(e).body };
+    }
+  }));
+  return c.json({ results });
+});
+
 // ------------------------------------------------------------------ RPC (Postgres functions)
 data.post("/rpc/:fn", async (c) => {
   const u = c.get("user");
