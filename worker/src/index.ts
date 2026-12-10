@@ -12,6 +12,8 @@ import { analyticsTime, calculatePersona, detectGeo, sharedAnalytics, stats } fr
 import { apiKeys, apiPublic, merchantApi } from "./routes/functions/developer";
 import { createOrder, dodoAdmin, dodoInitiate, dodoReconcile, dodoStatus, dodoWebhook, paytmCallback, paytmInitiate, paytmVerify, reconcileDodo } from "./routes/functions/payments";
 import { adminLinks, deleteReview, publicAppInfo, sendDeletionEmail, sendWelcomeEmail, submitReview, updateReview } from "./routes/functions/misc";
+import { apiV1 } from "./routes/apiV1";
+import { handleUpdate, setupBot } from "./bot/bot";
 import { fileStream, publicFileInfo, sliceboxDownload, sliceboxUploadUrl, sliceboxVerifyPassword } from "./routes/functions/files";
 
 const app = new Hono<AppEnv>();
@@ -26,7 +28,7 @@ app.use("*", async (c, next) => {
   return next();
 });
 
-const API_PREFIXES = ["/auth/v1", "/rest/v1", "/functions/v1", "/storage/v1"];
+const API_PREFIXES = ["/auth/v1", "/rest/v1", "/functions/v1", "/storage/v1", "/api/v1"];
 app.use("*", async (c, next) => {
   if (!API_PREFIXES.some((p) => c.req.path.startsWith(p))) return next();
   return cors({
@@ -55,6 +57,24 @@ app.use("*", async (c, next) => {
 app.route("/auth/v1", auth);
 app.route("/rest/v1", data);
 app.route("/storage/v1", storage);
+app.route("/api/v1", apiV1);
+
+// ---------------------------------------------------------------- Telegram bot (webhook)
+app.post("/telegram/webhook", async (c) => {
+  if (!c.env.TELEGRAM_BOT_TOKEN || !c.env.TELEGRAM_WEBHOOK_SECRET) return c.text("bot not configured", 503);
+  if (c.req.header("x-telegram-bot-api-secret-token") !== c.env.TELEGRAM_WEBHOOK_SECRET) return c.text("forbidden", 403);
+  const update = await c.req.json().catch(() => null);
+  // answer Telegram at once; slow work (file uploads) continues in the background
+  if (update) c.executionCtx.waitUntil(handleUpdate(c.env, update, new URL(c.env.SITE_URL).origin));
+  return c.text("ok");
+});
+
+// One-time setup after deploy: /telegram/setup?secret=<TELEGRAM_WEBHOOK_SECRET>
+app.get("/telegram/setup", async (c) => {
+  if (!c.env.TELEGRAM_BOT_TOKEN || !c.env.TELEGRAM_WEBHOOK_SECRET) return c.json({ error: "Set TELEGRAM_BOT_TOKEN and TELEGRAM_WEBHOOK_SECRET first" }, 503);
+  if (c.req.query("secret") !== c.env.TELEGRAM_WEBHOOK_SECRET) return c.json({ error: "forbidden" }, 403);
+  return c.json(await setupBot(c.env, new URL(c.req.url).origin));
+});
 
 // ---------------------------------------------------------------- edge functions
 const fn = new Hono<AppEnv>();

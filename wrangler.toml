@@ -29,6 +29,7 @@ run_worker_first = [
   "/functions/v1/*",
   "/storage/v1/*",
   "/telegram/*",
+  "/api/v1",
   "/api/v1/*",
   "/AryaPremium*",
   "/aryaPremium*",

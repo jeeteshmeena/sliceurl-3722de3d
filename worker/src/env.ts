@@ -18,6 +18,10 @@ export interface Env {
   R2_SECRET_ACCESS_KEY?: string;
   GOOGLE_SAFE_BROWSING_API_KEY?: string;
   DOWNLOAD_TOKEN_SECRET?: string;
+  TELEGRAM_BOT_TOKEN?: string;      // from @BotFather
+  TELEGRAM_WEBHOOK_SECRET?: string; // random string; Telegram sends it back on every webhook call
+  TELEGRAM_BOT_USERNAME?: string;   // optional, saves a getMe call
+  TELEGRAM_API_BASE?: string;       // tests only: mock Bot API server
 }
 
 export type AuthUser = { id: string; email: string };

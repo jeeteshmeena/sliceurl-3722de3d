@@ -7,6 +7,7 @@ import {
 } from "../lib/auth";
 import { hashPassword, needsRehash, randomToken, sha256Hex, verifyPassword } from "../lib/crypto";
 import { escapeHtml, sendEmail } from "../lib/email";
+import { useLoginLink } from "../services/account";
 
 export const auth = new Hono<AppEnv>();
 
@@ -126,6 +127,15 @@ auth.post("/recover", async (c) => {
       `<p>Click the link below to reset your SliceURL password. It expires in 1 hour.</p><p><a href="${escapeHtml(link)}">Reset password</a></p><p>If you didn't ask for this, ignore this email.</p>`);
   }
   return c.json({});
+});
+
+// One-time login link (Telegram bot "Open dashboard" button). Valid 15 min, single use.
+auth.get("/magic", async (c) => {
+  const site = new URL(c.env.SITE_URL).origin;
+  const hit = await useLoginLink(c.env, c.req.query("token") || "");
+  if (!hit) return c.redirect(`${site}/login#error=access_denied&error_description=${encodeURIComponent("This login link has expired. Ask the bot for a new one.")}`);
+  const s = await createSession(c.env, hit.userId, c.req.header("user-agent") ?? null);
+  return c.redirect(`${site}${hit.redirect}#access_token=${s.access_token}&expires_at=${s.expires_at}&type=magiclink`);
 });
 
 auth.get("/verify", async (c) => {
